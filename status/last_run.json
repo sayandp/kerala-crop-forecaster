@@ -1,8 +1,8 @@
 {
-  "run_date": "2026-12-02",
-  "finished_at": "2026-12-02T23:58:43+05:30",
+  "run_date": "2026-12-04",
+  "finished_at": "2026-12-04T03:47:33+05:30",
   "status": "failed",
-  "run_id": 68,
+  "run_id": 69,
   "steps": [
     "ingest",
     "validate",
@@ -19,6 +19,6 @@
   "db_size_mb": 144.1,
   "rows_upserted": null,
   "rows_new": null,
-  "git_sha": "073cdb4a67b47d4aa4a90f53468dd3dfcddf4131",
-  "run_url": "https://github.com/sayandp/kerala-crop-forecaster/actions/runs/46940329507"
+  "git_sha": "58511dfe9be299908c62d487d3d38e4e12e2aa80",
+  "run_url": "https://github.com/sayandp/kerala-crop-forecaster/actions/runs/47215589743"
 }
