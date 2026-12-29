@@ -8,7 +8,7 @@ import { kg } from "@/lib/view";
 export const size = ogSize;
 export const contentType = ogContentType;
 export const alt = "Kerala market price card";
-export const revalidate = 3600;
+export const revalidate = 21600;
 
 export function generateStaticParams(): { crop: string }[] {
   return CROPS.map((crop) => ({ crop }));

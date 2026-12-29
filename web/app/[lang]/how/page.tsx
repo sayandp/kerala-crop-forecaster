@@ -3,7 +3,7 @@ import { LargeTitle } from "@/components/glass";
 import { dict, href } from "@/lib/i18n";
 import { langStaticParams, pageMetadata, resolveLang, type LangParams } from "@/lib/page";
 
-export const revalidate = 3600;
+export const revalidate = 21600;
 export const generateStaticParams = langStaticParams;
 
 const PAGES = ["accuracy", "models", "challenger", "drift", "health"] as const;

@@ -3,7 +3,7 @@ import { CROPS, cropName, isCrop } from "@/lib/crops";
 import { dict } from "@/lib/i18n";
 import { pageMetadata, resolveLang } from "@/lib/page";
 
-export const revalidate = 3600;
+export const revalidate = 21600;
 
 type Params = { params: Promise<{ lang: string; crop: string }> };
 

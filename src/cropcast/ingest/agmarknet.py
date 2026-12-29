@@ -2,13 +2,17 @@
 
 Two sources, both returning the same standard frame (see `STANDARD_COLUMNS`):
 
+Since 2026-10-10 the Agmarknet 2.0 report API answers 400 TOKEN_OR_CAPTCHA_REQUIRED: the
+portal asks for a human there, so we do not work around it. data.gov.in (the official open-data
+API, free key) is therefore the first source; see `settings.ingest_sources`.
+
 * **Agmarknet 2.0 public report API** (`api.agmarknet.gov.in/v1`) — the JSON API behind
   the agmarknet.gov.in report pages. Serves any date, so it powers the backfill and the
   daily lookback that catches late market reports.
     - daily state report:  /prices-and-arrivals/commodity-market/daily-report-state
     - monthly per-crop:    /prices-and-arrivals/date-wise/specific-commodity
 * **data.gov.in** resource "Current Daily Price of Various Commodities from Various
-  Markets (Mandi)" — returns *today only*; fallback for the daily pull.
+  Markets (Mandi)" — returns the *current* publication only; used by the daily pull.
 
 All prices are Rs./quintal. Raw responses are cached under data/cache/ (never refetched
 once a date is final), and every request goes through the polite rate-limited client.
@@ -18,6 +22,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from collections import Counter
 from collections.abc import Iterable
 from datetime import date, datetime, timedelta
@@ -107,6 +112,21 @@ def _check_portal(payload: Any, what: str) -> dict[str, Any]:
     return payload
 
 
+class CaptchaRequiredError(RuntimeError):
+    """The portal wants a CAPTCHA / token. Not retryable, and never to be bypassed."""
+
+
+def _portal_json(client: httpx.Client, url: str, params: dict[str, Any]) -> Any:
+    try:
+        return get_json(client, url, params=params)
+    except httpx.HTTPStatusError as exc:
+        if "CAPTCHA" in exc.response.text.upper():
+            raise CaptchaRequiredError(
+                "agmarknet report API now requires a CAPTCHA; use data.gov.in (DATAGOV_API_KEY)"
+            ) from exc
+        raise
+
+
 def fetch_portal_daily(
     day: date, client: httpx.Client | None = None, use_cache: bool = True
 ) -> dict[str, Any]:
@@ -118,7 +138,7 @@ def fetch_portal_daily(
     own = client is None
     client = client or portal_client()
     try:
-        payload = get_json(
+        payload = _portal_json(
             client,
             f"{settings.agmarknet_api_base}/prices-and-arrivals/commodity-market/daily-report-state",
             params={
@@ -207,7 +227,7 @@ def fetch_portal_month(
     own = client is None
     client = client or portal_client()
     try:
-        payload = get_json(
+        payload = _portal_json(
             client,
             f"{settings.agmarknet_api_base}/prices-and-arrivals/date-wise/specific-commodity",
             params={
@@ -262,37 +282,65 @@ def norm_key(key: str) -> str:
     return key.replace("_x0020_", "_").replace(" ", "_").strip().lower()
 
 
+def _datagov_page(client: httpx.Client, key: str, state: str, offset: int) -> dict[str, Any]:
+    """One page. api.data.gov.in often refuses or times out for minutes at a time, so connection
+    errors and 5xx are retried in slow rounds (on top of get_json's quick retries)."""
+    url = f"{settings.datagov_base_url}/{settings.datagov_resource_id}"
+    params = {
+        "api-key": key,
+        "format": "json",
+        "limit": settings.datagov_page_size,
+        "offset": offset,
+        "filters[state.keyword]": state,
+    }
+    for attempt in range(1, settings.datagov_rounds + 1):
+        try:
+            page = get_json(client, url, params=params, min_interval=1.0)
+        except httpx.HTTPStatusError as exc:
+            # str(exc) holds the full URL, i.e. the API key: never let it reach logs / Telegram.
+            code = exc.response.status_code
+            reason = f"HTTP {code}: {exc.response.text[:200]}".replace(key, "***")
+            retryable = code == 429 or code >= 500
+        except httpx.TransportError as exc:
+            reason, retryable = repr(exc).replace(key, "***"), True
+        else:
+            if not isinstance(page, dict):
+                raise RuntimeError(f"data.gov.in returned {type(page).__name__}, expected object")
+            return page
+        if not retryable or attempt == settings.datagov_rounds:
+            raise RuntimeError(f"data.gov.in failed after {attempt} round(s): {reason}") from None
+        log.warning(
+            "data.gov.in unreachable, waiting",
+            extra={"round": attempt, "wait_s": settings.datagov_round_wait_s, "error": reason},
+        )
+        time.sleep(settings.datagov_round_wait_s)
+    raise RuntimeError("datagov_rounds must be >= 1")
+
+
 def fetch_datagov(
     fetch_day: date | None = None, client: httpx.Client | None = None
 ) -> list[dict[str, Any]]:
     """All Kerala records currently published (paginated). Cached per fetch day."""
-    if settings.datagov_api_key is None:
-        raise RuntimeError("DATAGOV_API_KEY is not set")
+    # An unset GitHub secret arrives as an empty string, not as a missing variable.
+    key = settings.datagov_api_key.get_secret_value().strip() if settings.datagov_api_key else ""
+    if not key:
+        raise RuntimeError("DATAGOV_API_KEY is not set (free key: data.gov.in > My Account)")
     fetch_day = fetch_day or today_ist()
     own = client is None
     client = client or make_client()
-    url = f"{settings.datagov_base_url}/{settings.datagov_resource_id}"
     records: list[dict[str, Any]] = []
-    offset = 0
     try:
-        while True:
-            page = get_json(
-                client,
-                url,
-                params={
-                    "api-key": settings.datagov_api_key.get_secret_value(),
-                    "format": "json",
-                    "limit": settings.datagov_page_size,
-                    "offset": offset,
-                    "filters[state.keyword]": settings.state,
-                },
-                min_interval=1.0,
-            )
-            batch = page.get("records") or []
-            records.extend(batch)
-            total = int(page.get("total") or 0)
-            offset += len(batch)
-            if not batch or offset >= total:
+        # Agmarknet 2.0 renamed the state; the resource may use either spelling.
+        for state in dict.fromkeys((settings.state, "Keralam")):
+            offset = 0
+            while True:
+                page = _datagov_page(client, key, state, offset)
+                batch = page.get("records") or []
+                records.extend(batch)
+                offset += len(batch)
+                if not batch or offset >= int(page.get("total") or 0):
+                    break
+            if records:
                 break
     finally:
         if own:

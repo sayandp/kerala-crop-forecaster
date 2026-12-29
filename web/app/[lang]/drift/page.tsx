@@ -7,7 +7,7 @@ import { driftHistory } from "@/lib/queries";
 // Input drift is informational (see CLAUDE.md "Monitoring"); flagged at >= 50 %.
 const FEATURE_DRIFT_INFO = 0.5;
 
-export const revalidate = 3600;
+export const revalidate = 21600;
 export const generateStaticParams = langStaticParams;
 
 export async function generateMetadata({ params }: LangParams) {

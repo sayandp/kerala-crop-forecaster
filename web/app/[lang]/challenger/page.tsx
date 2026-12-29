@@ -5,7 +5,7 @@ import { dict } from "@/lib/i18n";
 import { langStaticParams, pageMetadata, resolveLang, type LangParams } from "@/lib/page";
 import { shadowProgress } from "@/lib/queries";
 
-export const revalidate = 3600;
+export const revalidate = 21600;
 export const generateStaticParams = langStaticParams;
 
 export async function generateMetadata({ params }: LangParams) {

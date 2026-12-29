@@ -104,6 +104,7 @@ def client(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClie
     monkeypatch.setattr(settings, "database_url_ro", str(engine.url.render_as_string(False)))
     q.engine.cache_clear()
     q.clear_cache()
+    monkeypatch.setattr(api, "_health_ok", None)
     api.limiter.reset()
     yield TestClient(api.app)
     q.engine.cache_clear()
@@ -116,6 +117,15 @@ def test_health(client: TestClient) -> None:
     body = r.json()
     assert body["db_ok"] and body["status"] == "ok" and body["db_size_mb"] > 0
     assert body["last_successful_run"] is not None
+
+
+def test_health_reuses_a_good_probe_so_neon_can_sleep(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = client.get("/health").json()
+    calls: list[int] = []
+    monkeypatch.setattr(q, "health", lambda: calls.append(1))
+    assert client.get("/health").json() == first and calls == []
 
 
 def test_health_reports_db_down(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -93,11 +93,12 @@ Never hardcode secrets. Never commit `.env`. Read env only via `cropcast.config.
 
 ## Data rules
 
-- **Sources (daily ingest order — `INGEST_SOURCES`, default `agmarknet,datagov`):**
-  1. **Agmarknet 2.0 report API** (`api.agmarknet.gov.in/v1`) — **primary**. Any date, same naming as the
-     backfill, and the daily run re-pulls the last 3 days (late market reports).
-  2. **data.gov.in** "Current Daily Price of Various Commodities from Various Markets (Mandi)" — **fallback**;
-     returns **today only**. Keep the resource ID in config, not code.
+- **Sources (daily ingest order — `INGEST_SOURCES`, default `datagov,agmarknet`):**
+  1. **data.gov.in** "Current Daily Price of Various Commodities from Various Markets (Mandi)" — **primary since
+     2026-12-29**; official API, **needs `DATAGOV_API_KEY`**, returns the current publication only (no lookback, no
+     arrivals). Often unreachable for minutes: retried in up to 6 rounds, 4 min apart. Keep the resource ID in config.
+  2. **Agmarknet 2.0 report API** (`api.agmarknet.gov.in/v1`) — answers 400 `TOKEN_OR_CAPTCHA_REQUIRED` since
+     2026-10-10. **Never bypass or auto-solve the CAPTCHA.** Kept second in case it is lifted (any date, arrivals).
   - If **both** fail (error or zero rows) the run fails → `pipeline_runs.status='failed'` + Telegram admin alert.
   - Every row keeps its `source` (`agmarknet_v2`, `agmarknet` = data.gov.in, `file:<name>`).
   - Agmarknet 2.0 date-wise report — one-time historical backfill from 2018 (`scripts/backfill.py`).
@@ -243,7 +244,7 @@ Never hardcode secrets. Never commit `.env`. Read env only via `cropcast.config.
 
 Built (Phase 4, `api/main.py`; reads tables only — never loads MLflow models):
 - Live: API `https://cropcast-api-21tx.onrender.com` (`/docs`), dashboard `https://kerala-crop-forecaster.vercel.app`;
-  UptimeRobot keyword monitor on `/health` (`"db_ok":true`, every 10 min).
+  UptimeRobot keyword monitor on `/health` (`"db_ok":true`, every 10 min; a good DB probe is reused for 6 h so Neon can sleep).
 - `GET /health` (always 200 within 8 s for Render's check; `db_ok:false` + logged cause when Neon is down/slow), `/crops`, `/markets`, `/forecast?crop=&market=&horizon=1|7|14`
   (with a `stale` flag: last price > 3 days old), `/history?crop=&market=&days=90`, `/metrics` (live MAPE
   next to naive + shadow progress), `/badge/{coverage,subscribers}.json` (shields.io endpoint badges).
@@ -379,10 +380,10 @@ The project must cost **₹0** to run. Every design choice has to fit these free
 | Service | Use | Limit to respect |
 |---|---|---|
 | GitHub Actions | CI + daily cron | Repo stays **public** (unlimited minutes). Scheduled workflows are disabled after 60 days without repo activity → the daily job commits `status/last_run.json`. |
-| Neon Postgres | source of truth | **0.5 GB** storage → keep the DB **< 400 MB** (196 MB after Phase 1; 304 MB after Phase 2; **137 MB** after the Phase 2.5 archive — `prices_clean` 111 MB of it; `prices_raw` 90 days only). |
+| Neon Postgres | source of truth | **100 CU-hours/month**, then suspended until the next month (hit ~19 Nov and ~20 Dec 2026): nothing may poll the DB more often than every few hours. **0.5 GB** storage → keep the DB **< 400 MB** (196 MB after Phase 1; 304 MB after Phase 2; **137 MB** after the Phase 2.5 archive — `prices_clean` 111 MB of it; `prices_raw` 90 days only). |
 | DagsHub | MLflow tracking + registry | Public repo; keep artifacts small (models, not datasets). |
 | Render | FastAPI + Telegram webhook | Free web service sleeps after idle; cold starts are fine for batch-serving. **No Render Postgres** (expires) — Neon only. |
-| Vercel (Hobby) | Next.js dashboard | **Non-commercial only**; 100 GB bandwidth/month, 100k function invocations/month, **10 s** function limit → pages are ISR (`revalidate = 3600`) + on-demand revalidation after the daily run, so almost every view is a static hit; every query must finish well under 10 s (all < 1 s, indexed). Reads Neon via `DATABASE_URL_RO`, server-side only. |
+| Vercel (Hobby) | Next.js dashboard | **Non-commercial only**; 100 GB bandwidth/month, 100k function invocations/month, **10 s** function limit → pages are ISR (`revalidate = 21600`) + on-demand revalidation after the daily run, so almost every view is a static hit; every query must finish well under 10 s (all < 1 s, indexed). Reads Neon via `DATABASE_URL_RO`, server-side only. |
 
 Rules:
 - **DB budget:** < 400 MB total. Log `db_size_mb` on every pipeline run (`pipeline_runs.details`) and fail loudly / ping admin before the limit, not after.
@@ -392,7 +393,7 @@ Rules:
   history stays in `model_metrics`, which is small).
 - **Read-only serving:** API and dashboard connect as `cropcast_ro` (SELECT only); never give them `DATABASE_URL`.
 - **Dashboard revalidation:** the `revalidate` step POSTs `VERCEL_REVALIDATE_URL` with header `x-revalidate-secret`;
-  a failure is a warning (the hourly ISR window self-heals), never a failed run.
+  a failure is a warning (the 6-hour ISR window self-heals), never a failed run.
 - Don't store raw API payloads in Postgres; they live in `data/cache/` and the run artifact.
 - **Telegram webhook:** dedupe on `update_id` (Telegram retries when a cold-starting Render instance is slow) so a retried update is never processed twice.
 

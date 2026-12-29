@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hmac
 import logging
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Annotated, Any
@@ -42,6 +43,9 @@ STALE_DAYS = 3
 # One background thread for the health DB probe so a hung connect can't block the response.
 _health_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="health")
 
+# Last successful probe: (monotonic time, response). Failures are never cached.
+_health_ok: tuple[float, Health] | None = None
+
 limiter = Limiter(key_func=get_remote_address, default_limits=[settings.api_rate_limit])
 app = FastAPI(
     title="cropcast API",
@@ -66,7 +70,13 @@ Market_ = Annotated[str, Query(min_length=2, max_length=60)]
 @app.get("/health", response_model=Health)
 def health() -> Health:
     """Always 200 within ~api_db_timeout_s (8 s), for Render's health check: the service is up
-    even when Neon is slow or down; that is reported as db_ok=false / status=degraded."""
+    even when Neon is slow or down; that is reported as db_ok=false / status=degraded.
+
+    A successful probe is reused for api_health_ttl_s so uptime pings let Neon scale to zero;
+    `checked_at` is the time of the real probe."""
+    global _health_ok
+    if _health_ok and time.monotonic() - _health_ok[0] < settings.api_health_ttl_s:
+        return _health_ok[1]
     now = datetime.now(UTC)
     try:
         h = _health_pool.submit(q.health).result(timeout=settings.api_db_timeout_s)
@@ -87,7 +97,9 @@ def health() -> Health:
             db_size_mb=None,
             checked_at=now,
         )
-    return Health(status="ok", db_ok=True, checked_at=now, **h)
+    result = Health(status="ok", db_ok=True, checked_at=now, **h)
+    _health_ok = (time.monotonic(), result)
+    return result
 
 
 @app.get("/crops", response_model=list[Crop])

@@ -74,3 +74,28 @@ def test_status_file_written_on_success_and_failure(
     monkeypatch.setattr(pipeline, "send_admin_message", lambda msg: True)
     assert pipeline.main([*argv, "--status-file", str(status)]) == 1
     assert json.loads(status.read_text(encoding="utf-8"))["status"] == "failed"
+
+
+def test_db_down_before_start_writes_a_fresh_failed_status(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import json
+
+    from sqlalchemy.exc import OperationalError
+
+    def quota(*_a: object, **_k: object) -> bool:
+        raise OperationalError(
+            "SELECT 1", {}, Exception("ep-x.neon.tech: Your project has exceeded the quota.")
+        )
+
+    sent: list[str] = []
+    monkeypatch.setattr(pipeline.db, "daily_run_done", quota)
+    monkeypatch.setattr(pipeline.settings, "logs_dir", tmp_path)
+    monkeypatch.setattr(pipeline, "send_admin_message", lambda m: sent.append(m) or True)
+    status = tmp_path / "last_run.json"
+    args = ["--steps", "all", "--date", "2026-12-29", "--once-per-day"]
+    assert pipeline.main([*args, "--status-file", str(status)]) == 1
+    body = json.loads(status.read_text(encoding="utf-8"))
+    assert (body["status"], body["run_date"]) == ("failed", "2026-12-29")
+    assert "quota" in body["error"] and "neon.tech" not in body["error"]
+    assert sent and "quota" in sent[0]

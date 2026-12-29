@@ -7,7 +7,7 @@ import { langStaticParams, pageMetadata, resolveLang, type LangParams } from "@/
 import { latestAll, sparklines } from "@/lib/queries";
 import { cropCards, isFresh, refSeries } from "@/lib/view";
 
-export const revalidate = 3600;
+export const revalidate = 21600;
 export const generateStaticParams = langStaticParams;
 
 export async function generateMetadata({ params }: LangParams) {
