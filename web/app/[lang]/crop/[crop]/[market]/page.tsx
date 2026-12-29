@@ -4,7 +4,7 @@ import { dict } from "@/lib/i18n";
 import { pageMetadata, resolveLang } from "@/lib/page";
 import { latestAll } from "@/lib/queries";
 
-export const revalidate = 3600;
+export const revalidate = 21600;
 
 type Params = { params: Promise<{ lang: string; crop: string; market: string }> };
 

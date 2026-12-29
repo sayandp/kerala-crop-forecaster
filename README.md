@@ -63,8 +63,8 @@ the one-command re-render: [`video/`](video/README.md).
 ```mermaid
 flowchart LR
   subgraph sources[Sources]
-    AG[Agmarknet 2.0 API]
-    DG[data.gov.in fallback]
+    AG[Agmarknet 2.0 API<br/>CAPTCHA-blocked, backup]
+    DG[data.gov.in]
     OM[Open-Meteo]
   end
   subgraph gha["GitHub Actions — daily 05:00 IST"]
@@ -102,7 +102,7 @@ flowchart LR
 | | Where | Notes |
 |---|---|---|
 | API | Render free (Singapore), `docker/api.Dockerfile` | `/health /crops /markets /forecast /history /metrics /badge/*.json`. 10-min cache, 60 req/min/IP. Image 186 MB; `/health` answers 0.8 s after start at 512 MB. |
-| Dashboard | Vercel Hobby, `web/` | Farmer-first PWA: "Is this a good price?" and "Where should I sell?". Malayalam at `/`, English at `/en`. ISR hourly + `POST /api/revalidate` after each daily run. Lighthouse mobile (median of 3, production build): home 96, crop page 95; accessibility 100; CLS 0. |
+| Dashboard | Vercel Hobby, `web/` | Farmer-first PWA: "Is this a good price?" and "Where should I sell?". Malayalam at `/`, English at `/en`. ISR every 6 h + `POST /api/revalidate` after each daily run. Lighthouse mobile (median of 3, production build): home 96, crop page 95; accessibility 100; CLS 0. |
 | Telegram | one public channel | Daily post: latest ₹/kg and the 7-day p10–p90 per crop. Stale (> 3 days) and implausible markets are left out. |
 | Telegram bot | [@keralacropprices_bot](https://t.me/keralacropprices_bot), webhook on the Render API | Malayalam first. Prices on demand, price alerts on real prices, daily digests; see below. |
 | Drift | GitHub releases `reports-<date>` | Weekly Evidently HTML; summary in `drift_reports`. |
@@ -190,7 +190,7 @@ writes there. The local Postgres (`D:\pg`, `scripts/pg_local.ps1`) is for develo
 
 | Data | Source | Notes |
 |---|---|---|
-| Daily mandi prices | Agmarknet 2.0 report API (fallback: data.gov.in daily resource) | The last 3 days are re-pulled to catch late reports. |
+| Daily mandi prices | data.gov.in daily resource (Agmarknet data); the Agmarknet 2.0 report API, used until 2026-10-09, now requires a CAPTCHA | Current publication only. |
 | History 2018→ | Agmarknet 2.0 date-wise prices | `scripts/backfill.py`, cached and checkpointed. |
 | Weather | Open-Meteo | District HQ coordinates in `src/cropcast/ingest/districts.yaml`. |
 
@@ -210,7 +210,7 @@ writes there. The local Postgres (`D:\pg`, `scripts/pg_local.ps1`) is for develo
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHANNEL_ID`, `TELEGRAM_ADMIN_CHAT_ID` | channel post, bot alerts and digests, admin alerts (without them: dry-run logs) |
 | `VERCEL_REVALIDATE_URL`, `REVALIDATE_SECRET` | `revalidate` step (warning only if missing or failing) |
 | `RENDER_DEPLOY_HOOK` | `deploy.yml` after CI passes on main |
-| `DATAGOV_API_KEY` | data.gov.in fallback (optional) |
+| `DATAGOV_API_KEY` | daily prices from data.gov.in (**required**) |
 
 ## Monitoring the API (UptimeRobot)
 
@@ -219,6 +219,9 @@ writes there. The local Postgres (`D:\pg`, `scripts/pg_local.ps1`) is for develo
 2. Use keyword monitoring for `"db_ok":true`. `/health` always returns 200 so Render's own check
    passes; a Neon outage shows as `"db_ok":false` (logged with the cause).
 3. Alert contact: your email or Telegram.
+
+`/health` reuses a successful DB probe for 6 hours (`API_HEALTH_TTL_S`), so the pings do not keep Neon awake
+and burn its free compute; a DB outage can therefore take up to 6 hours to show.
 
 A 10-minute ping keeps the free instance awake (744 h/month fits the 750 free instance-hours).
 Otherwise expect a 30–60 s wake-up on the first request after Render's free instance has slept; the

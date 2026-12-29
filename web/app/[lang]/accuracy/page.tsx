@@ -6,7 +6,7 @@ import { langStaticParams, pageMetadata, resolveLang, type LangParams } from "@/
 import { CROPS, cropName } from "@/lib/crops";
 import { backtestMape, bandCoverage, liveAccuracy } from "@/lib/queries";
 
-export const revalidate = 3600;
+export const revalidate = 21600;
 export const generateStaticParams = langStaticParams;
 
 export async function generateMetadata({ params }: LangParams) {

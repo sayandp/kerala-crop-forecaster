@@ -14,7 +14,7 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 IngestSource = Literal["agmarknet", "datagov"]
-DEFAULT_SOURCES: tuple[IngestSource, ...] = ("agmarknet", "datagov")
+DEFAULT_SOURCES: tuple[IngestSource, ...] = ("datagov", "agmarknet")
 
 
 class Settings(BaseSettings):
@@ -42,6 +42,10 @@ class Settings(BaseSettings):
     datagov_resource_id: str = "9ef84268-d588-465a-a308-a864a43d0070"
     datagov_base_url: str = "https://api.data.gov.in/resource"
     datagov_page_size: int = 1000
+    # The host is often unreachable for minutes: up to 6 rounds, 4 min apart (~20 min, well inside
+    # the workflow's 60 min limit even on Sundays).
+    datagov_rounds: int = Field(default=6, ge=1)
+    datagov_round_wait_s: float = 240.0
 
     # --- Agmarknet 2.0 public report API (backfill + daily fallback) ---
     agmarknet_api_base: str = "https://api.agmarknet.gov.in/v1"
@@ -70,9 +74,9 @@ class Settings(BaseSettings):
         }
     )
 
-    # Daily ingest sources, tried in order. Agmarknet 2.0 is primary: same naming as the
-    # backfill (no split series), serves any date (late-report lookback), no API key.
-    # data.gov.in is the fallback (it only ever serves "today").
+    # Daily ingest sources, tried in order. data.gov.in (official API, free key) comes first:
+    # since 2026-10-10 the Agmarknet 2.0 report API demands a CAPTCHA. If that is ever lifted,
+    # INGEST_SOURCES='["agmarknet","datagov"]' restores the old order (any date + arrivals).
     ingest_sources: list[IngestSource] = Field(default_factory=lambda: list(DEFAULT_SOURCES))
     # Re-pull this many days before the run date to catch late market reports.
     ingest_lookback_days: int = 3
@@ -146,6 +150,9 @@ class Settings(BaseSettings):
         ]
     )
     api_cache_ttl_s: int = 600
+    # /health reuses a successful DB probe this long. UptimeRobot pings every 10 min and Neon only
+    # sleeps after 5 idle min: probing each time burnt the monthly free compute by day ~19.
+    api_health_ttl_s: float = 21600.0
     # DB connect/statement timeout and /health budget. 8 s covers a Neon scale-to-zero wake-up
     # (+ TLS from Render Singapore); /health still answers 200 (db_ok=false) after it.
     api_db_timeout_s: float = 8.0

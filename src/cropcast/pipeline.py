@@ -25,6 +25,7 @@ from typing import Any
 import pandas as pd
 from mlflow import MlflowClient
 from sqlalchemy import Engine, text
+from sqlalchemy.exc import OperationalError
 
 from cropcast import db
 from cropcast.alerts.admin import send_admin_message
@@ -767,12 +768,25 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
-def write_status(path: Path, ctx: RunContext, steps: list[str], status: str) -> None:
+def failure_reason(exc: BaseException) -> str:
+    """One line for status/last_run.json, which is committed to a public repo: no host names."""
+    msg = str(exc)
+    if "exceeded the quota" in msg:
+        return "database: Neon free-tier quota exhausted (resets with the monthly billing period)"
+    if isinstance(exc, OperationalError):
+        return "database: connection failed"
+    return f"{type(exc).__name__}: {msg.splitlines()[0][:300] if msg else ''}"
+
+
+def write_status(
+    path: Path, ctx: RunContext, steps: list[str], status: str, error: str | None = None
+) -> None:
     details: dict[str, Any] = ctx.artifacts.get("details", {})
     payload = {
         "run_date": ctx.run_date.isoformat(),
         "finished_at": datetime.now(IST).isoformat(timespec="seconds"),
         "status": status,
+        "error": error,
         "run_id": ctx.run_id,
         "steps": steps,
         "dry_run": ctx.dry_run,
@@ -797,7 +811,23 @@ def main(argv: list[str] | None = None) -> int:
         settings.logs_dir / f"pipeline_{run_date.isoformat()}_{datetime.now(IST):%H%M%S}.jsonl"
     )
     setup_logging(log_file=None if args.dry_run else log_file)
-    if args.once_per_day and not args.dry_run and db.daily_run_done(run_date):
+    ctx = RunContext(
+        run_date=run_date,
+        dry_run=args.dry_run,
+        lookback_days=args.lookback,
+        full=args.full,
+        tune=args.tune,
+    )
+    try:
+        already_done = args.once_per_day and not args.dry_run and db.daily_run_done(run_date)
+    except Exception as exc:  # DB down: say so instead of leaving a stale status file behind
+        reason = failure_reason(exc)
+        log.exception("database unavailable before the run started")
+        send_admin_message(f"cropcast pipeline FAILED ({settings.env})\ndate={run_date}\n{reason}")
+        if args.status_file is not None:
+            write_status(args.status_file, ctx, steps, "failed", reason)
+        return 1
+    if already_done:
         log.info(
             "daily run already done for this date: nothing to do", extra={"run_date": str(run_date)}
         )
@@ -818,22 +848,16 @@ def main(argv: list[str] | None = None) -> int:
                 encoding="utf-8",
             )
         return 0
-    ctx = RunContext(
-        run_date=run_date,
-        dry_run=args.dry_run,
-        lookback_days=args.lookback,
-        full=args.full,
-        tune=args.tune,
-    )
-    status = "failed"
+    status, error = "failed", None
     try:
         run_pipeline(steps, ctx)
         status = "success"
-    except Exception:
+    except Exception as exc:
+        error = failure_reason(exc)
         return 1
     finally:
         if args.status_file is not None:
-            write_status(args.status_file, ctx, steps, status)
+            write_status(args.status_file, ctx, steps, status, error)
     return 0
 
 
